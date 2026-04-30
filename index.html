@@ -218,8 +218,27 @@
         <div class="stat"><div class="stat-label">Çizgi</div><div class="stat-val" id="kml_line">0</div></div>
       </div>
       <div id="map_kml" style="width:100%;height:420px;border-radius:var(--radius);border:1px solid var(--border);margin-bottom:12px"></div>
-      <div style="display:flex;gap:8px;margin-top:4px">
+      <div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">
         <button class="btn btn-secondary" style="margin-top:0" id="btn_toggle_kml_tbl" onclick="toggleKMLTable()">Listeyi Göster</button>
+        <button class="btn btn-secondary" style="margin-top:0;color:#38d9a9;border-color:#38d9a9" id="btn_ncz_export" onclick="exportNCZ()">
+          ⬇ NCN Olarak İndir
+        </button>
+        <button class="btn btn-secondary" style="margin-top:0;color:#f7c94f;border-color:#f7c94f" onclick="exportDXF()">
+          ⬇ DXF Olarak İndir
+        </button>
+        <button class="btn btn-secondary" style="margin-top:0;color:#ff6b6b;border-color:#ff6b6b" onclick="clearKML()">
+          ✕ Temizle
+        </button>
+      </div>
+      <!-- NCZ zone seçimi -->
+      <div id="ncz_zone_row" style="display:flex;align-items:center;gap:10px;margin-top:10px;background:var(--bg3);border:1px solid var(--border);border-radius:8px;padding:10px 14px">
+        <span style="font-size:12px;color:var(--text2);font-family:'IBM Plex Mono',monospace;white-space:nowrap">NCZ Merkez Boylam:</span>
+        <select id="ncz_cm" style="background:var(--bg2);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-size:13px;font-family:'IBM Plex Mono',monospace;color:var(--text);-webkit-appearance:none">
+          <option value="auto">Otomatik (veriden algıla)</option>
+          <option value="27">27°</option><option value="30">30°</option><option value="33">33°</option>
+          <option value="36">36°</option><option value="39">39°</option><option value="42">42°</option><option value="45">45°</option>
+        </select>
+        <span style="font-size:11px;color:var(--text3);font-family:'IBM Plex Mono',monospace" id="ncz_info"></span>
       </div>
       <div id="kml_tbl_wrap" style="display:none">
         <div class="tbl-wrap">
@@ -298,41 +317,47 @@ function parseKML(text,fname){
     var placemarks=getTag(doc,'Placemark');
     var points=[],polys=[],lines=[];
 
+    function parseCoordStr(cstr){
+      return cstr.trim().split(/\s+/).map(function(c){
+        var p=c.split(',');
+        var z=parseFloat(p[2]);
+        return[parseFloat(p[1]),parseFloat(p[0]),isNaN(z)?0:z];
+      }).filter(function(p){return!isNaN(p[0])&&!isNaN(p[1])});
+    }
+
     for(var i=0;i<placemarks.length;i++){
       var pm=placemarks[i];
-      var name=getText(pm,'n')||getText(pm,'name')||('Placemark '+(i+1));
+      var name=getText(pm,'name')||('Placemark '+(i+1));
 
-      // Nokta
       var ptEls=getTag(pm,'Point');
       if(ptEls.length){
         var coords=getText(ptEls[0],'coordinates').split(',');
         if(coords.length>=2){
           points.push({name:name,lon:parseFloat(coords[0]),lat:parseFloat(coords[1]),elev:parseFloat(coords[2])||0});
         }
-        continue;
       }
 
-      // Poligon
       var polyEls=getTag(pm,'Polygon');
-      if(polyEls.length){
-        var cstr=getText(polyEls[0],'coordinates');
-        var pts=cstr.trim().split(/\s+/).map(function(c){
-          var p=c.split(',');
-          return[parseFloat(p[1]),parseFloat(p[0])];
-        }).filter(function(p){return!isNaN(p[0])&&!isNaN(p[1])});
-        if(pts.length)polys.push({name:name,coords:pts});
-        continue;
+      for(var pi=0;pi<polyEls.length;pi++){
+        var outerEls=getTag(polyEls[pi],'outerBoundaryIs');
+        var cstrEl=outerEls.length?outerEls[0]:polyEls[pi];
+        var cstr=getText(cstrEl,'coordinates');
+        if(!cstr)cstr=getText(polyEls[pi],'coordinates');
+        var pts=parseCoordStr(cstr);
+        if(pts.length){
+          var polyName=name+(polyEls.length>1?'_poly'+(pi+1):'');
+          polys.push({name:polyName,coords:pts});
+        }
       }
 
-      // Çizgi
       var lineEls=getTag(pm,'LineString');
-      if(lineEls.length){
-        var cstr2=getText(lineEls[0],'coordinates');
-        var pts2=cstr2.trim().split(/\s+/).map(function(c){
-          var p=c.split(',');
-          return[parseFloat(p[1]),parseFloat(p[0])];
-        }).filter(function(p){return!isNaN(p[0])&&!isNaN(p[1])});
-        if(pts2.length)lines.push({name:name,coords:pts2});
+      for(var li=0;li<lineEls.length;li++){
+        var cstr2=getText(lineEls[li],'coordinates');
+        var pts2=parseCoordStr(cstr2);
+        if(pts2.length){
+          var lineName=name+(lineEls.length>1?'_line'+(li+1):'');
+          lines.push({name:lineName,coords:pts2});
+        }
       }
     }
 
@@ -341,6 +366,17 @@ function parseKML(text,fname){
     document.getElementById('kml_line').textContent=lines.length;
     document.getElementById('kml_label').textContent='Yüklendi: '+(fname||'dosya');
     document.getElementById('kml_content').style.display='block';
+
+    // Global olarak sakla (NCZ export için)
+    _kmlPoints=points;
+    _kmlPolys=polys;
+    _kmlLines=lines;
+
+    // NCZ bilgi alanını güncelle
+    var totalPts=points.length;
+    polys.forEach(function(p){totalPts+=p.coords.length});
+    lines.forEach(function(l){totalPts+=l.coords.length});
+    document.getElementById('ncz_info').textContent='Toplam '+totalPts+' nokta dönüştürülecek';
 
     buildKMLTable(points,polys,lines);
     buildKMLMap(points,polys,lines);
@@ -416,25 +452,27 @@ function buildKMLMap(points,polys,lines){
 
   // Poligonlar
   polys.forEach(function(p){
-    var poly=L.polygon(p.coords,{
+    var latlon=p.coords.map(function(c){return[c[0],c[1]];});
+    var poly=L.polygon(latlon,{
       color:'#f7c94f',weight:2,fillColor:'#f7c94f',fillOpacity:0.2
     }).addTo(_mapKML);
     // Alan hesabı (Shoelace + WGS84 yaklaşımı)
-    var area=calcArea(p.coords);
+    var area=calcArea(latlon);
     var areaStr=area>=10000?(area/10000).toFixed(4)+' ha':(area.toFixed(2)+' m²');
     poly.bindPopup(
       '<div class="popup-name">'+p.name+'</div>'+
       '<div class="popup-row"><span>Alan</span><span class="popup-val">'+area.toFixed(2)+' m²</span></div>',
       {maxWidth:240}
     );
-    p.coords.forEach(function(c){bounds.push(c)});
+    latlon.forEach(function(c){bounds.push(c)});
   });
 
   // Çizgiler
   lines.forEach(function(l){
-    L.polyline(l.coords,{color:'#f76f6f',weight:2}).addTo(_mapKML)
+    var latlon2=l.coords.map(function(c){return[c[0],c[1]];});
+    L.polyline(latlon2,{color:'#f76f6f',weight:2}).addTo(_mapKML)
       .bindPopup('<div class="popup-name">'+l.name+'</div>',{maxWidth:200});
-    l.coords.forEach(function(c){bounds.push(c)});
+    latlon2.forEach(function(c){bounds.push(c)});
   });
 
   if(bounds.length)_mapKML.fitBounds(bounds,{padding:[40,40]});
@@ -469,6 +507,22 @@ function toggleKMLTable(){
 
 var _lat=0,_lon=0,_rows=[],_map=null,_markers=[];
 var _mapKML=null,_kmlMarkers=[];
+
+function clearKML(){
+  _kmlPoints=[]; _kmlPolys=[]; _kmlLines=[];
+  if(_mapKML){_mapKML.remove();_mapKML=null;}
+  _kmlMarkers=[];
+  document.getElementById('kml_content').style.display='none';
+  document.getElementById('kml_label').textContent='KML / KMZ dosyasını buraya sürükleyin veya tıklayın';
+  document.getElementById('kml_file').value='';
+  document.getElementById('kml_tbody').innerHTML='';
+  document.getElementById('kml_err').textContent='';
+  document.getElementById('ncz_info').textContent='';
+  document.getElementById('kml_tbl_wrap').style.display='none';
+  var btn=document.getElementById('btn_toggle_kml_tbl');
+  if(btn) btn.textContent='Listeyi Göster';
+}
+var _kmlPoints=[],_kmlPolys=[],_kmlLines=[];
 
 function switchTab(i){
   document.querySelectorAll('.tab').forEach(function(t,j){t.classList.toggle('active',i===j)});
@@ -702,6 +756,253 @@ function toggleTable(){
   var visible=wrap.style.display!=='none';
   wrap.style.display=visible?'none':'block';
   btn.textContent=visible?'Listeyi Göster':'Listeyi Gizle';
+}
+
+
+function exportNCZ(){
+  if(!_kmlPoints.length && !_kmlPolys.length && !_kmlLines.length){
+    document.getElementById('kml_err').textContent='Dönüştürülecek veri yok. Önce KML dosyası yükleyin.';
+    return;
+  }
+  document.getElementById('kml_err').textContent='';
+
+  var cmSel=document.getElementById('ncz_cm').value;
+  var outLines=[]; // NCZ çıktı satırları
+  var idx=1;
+
+  function getUTM(lat,lon){
+    if(cmSel==='auto') return llToUTM(lat,lon);
+    return llToUTMwithCM(lat,lon,parseFloat(cmSel));
+  }
+
+  // Netcad NCZ/NCN formatı: AD SAĞA YUKARI YÜKSEKLİK
+  function addPoint(name,lat,lon,elev){
+    if(isNaN(lat)||isNaN(lon))return;
+    var u=getUTM(lat,lon);
+    if(!u||isNaN(u.easting)||isNaN(u.northing))return;
+    // NaN yüksekliği 0'a çevir
+    var z=(isNaN(elev)||elev===null)?0:elev;
+    // ASCII-safe isim: Türkçe karakterleri dönüştür, sadece alfanumerik/_/- bırak
+    var safeName=(name||('P'+idx))
+      .replace(/ğ/g,'g').replace(/Ğ/g,'G')
+      .replace(/ü/g,'u').replace(/Ü/g,'U')
+      .replace(/ş/g,'s').replace(/Ş/g,'S')
+      .replace(/ı/g,'i').replace(/İ/g,'I')
+      .replace(/ö/g,'o').replace(/Ö/g,'O')
+      .replace(/ç/g,'c').replace(/Ç/g,'C')
+      .replace(/\s+/g,'_')
+      .replace(/[^A-Za-z0-9_\-\.]/g,'_')
+      .replace(/_+/g,'_')
+      .replace(/^_|_$/g,'')
+      .substring(0,30)||('P'+idx);
+    outLines.push(safeName+' '+u.easting.toFixed(3)+' '+u.northing.toFixed(3)+' '+z.toFixed(3));
+    idx++;
+  }
+
+  // Noktalar
+  _kmlPoints.forEach(function(p){
+    addPoint(p.name,p.lat,p.lon,p.elev||0);
+  });
+
+  // Poligon köşeleri — coords: [lat, lon, z]
+  _kmlPolys.forEach(function(poly){
+    var coords=poly.coords;
+    var n=coords.length;
+    var closedup=(n>1 && coords[0][0]===coords[n-1][0] && coords[0][1]===coords[n-1][1]);
+    var end=closedup?n-1:n;
+    var base=(poly.name||'Poly').replace(/\s+/g,'_').substring(0,16)||'Poly';
+    for(var i=0;i<end;i++){
+      addPoint(base+'_'+(i+1), coords[i][0], coords[i][1], coords[i][2]||0);
+    }
+  });
+
+  // Çizgi köşeleri — coords: [lat, lon, z]
+  _kmlLines.forEach(function(kln){
+    var base=(kln.name||'Line').replace(/\s+/g,'_').substring(0,16)||'Line';
+    kln.coords.forEach(function(c,i){
+      addPoint(base+'_'+(i+1), c[0], c[1], c[2]||0);
+    });
+  });
+
+  if(!outLines.length){document.getElementById('ncz_info').textContent='Dönüştürülecek koordinat bulunamadı.';return;}
+
+  document.getElementById('ncz_info').style.color='var(--accent2)';
+  document.getElementById('ncz_info').textContent='✓ '+outLines.length+' nokta indirildi';
+
+  var content=outLines.join('\r\n')+'\r\n';
+  var blob=new Blob([content],{type:'text/plain;charset=utf-8'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='koordinatlar.ncn';
+  a.click();
+}
+
+function exportDXF(){
+  if(!_kmlPoints.length && !_kmlPolys.length && !_kmlLines.length){
+    document.getElementById('kml_err').textContent='Dönüştürülecek veri yok. Önce KML dosyası yükleyin.';
+    return;
+  }
+  document.getElementById('kml_err').textContent='';
+
+  var cmSel=document.getElementById('ncz_cm').value;
+  function getUTM(lat,lon){
+    if(cmSel==='auto') return llToUTM(lat,lon);
+    return llToUTMwithCM(lat,lon,parseFloat(cmSel));
+  }
+
+  var L=[]; // DXF satır çiftleri: [group_code, value]
+  var handle=1;
+  function H(){ return (handle++).toString(16).toUpperCase(); }
+  function ent(code,val){ L.push(String(code)+'\n'+String(val)); }
+
+  // ── HEADER ──────────────────────────────────────────────────────
+  ent(0,'SECTION'); ent(2,'HEADER');
+  ent(9,'$ACADVER'); ent(1,'AC1009');   // R12 — en geniş uyumluluk
+  ent(9,'$INSUNITS'); ent(70,6);        // metre
+  ent(0,'ENDSEC');
+
+  // ── TABLES ──────────────────────────────────────────────────────
+  ent(0,'SECTION'); ent(2,'TABLES');
+
+  // LTYPE tablosu
+  ent(0,'TABLE'); ent(2,'LTYPE'); ent(70,1);
+  ent(0,'LTYPE'); ent(2,'CONTINUOUS'); ent(70,0);
+  ent(3,'Solid line'); ent(72,65); ent(73,0); ent(40,0.0);
+  ent(0,'ENDTAB');
+
+  // LAYER tablosu
+  var layerDefs=[
+    ['0',      7],
+    ['PARSEL', 3],   // yeşil
+    ['CIZGI',  1],   // kırmızı
+    ['NOKTA',  5]    // mavi
+  ];
+  ent(0,'TABLE'); ent(2,'LAYER'); ent(70,layerDefs.length);
+  layerDefs.forEach(function(ld){
+    ent(0,'LAYER'); ent(2,ld[0]); ent(70,0); ent(62,ld[1]); ent(6,'CONTINUOUS');
+  });
+  ent(0,'ENDTAB');
+
+  // STYLE tablosu (boş gerekiyor)
+  ent(0,'TABLE'); ent(2,'STYLE'); ent(70,0);
+  ent(0,'ENDTAB');
+
+  // VIEW tablosu (boş gerekiyor)
+  ent(0,'TABLE'); ent(2,'VIEW'); ent(70,0);
+  ent(0,'ENDTAB');
+
+  // UCS tablosu (boş gerekiyor)
+  ent(0,'TABLE'); ent(2,'UCS'); ent(70,0);
+  ent(0,'ENDTAB');
+
+  // APPID tablosu — AutoCAD'in gerektirdiği
+  ent(0,'TABLE'); ent(2,'APPID'); ent(70,1);
+  ent(0,'APPID'); ent(2,'ACAD'); ent(70,0);
+  ent(0,'ENDTAB');
+
+  // DIMSTYLE tablosu (boş gerekiyor)
+  ent(0,'TABLE'); ent(2,'DIMSTYLE'); ent(70,0);
+  ent(0,'ENDTAB');
+
+  ent(0,'ENDSEC');
+
+  // ── BLOCKS (R12'de zorunlu, boş olabilir) ───────────────────────
+  ent(0,'SECTION'); ent(2,'BLOCKS');
+  ent(0,'ENDSEC');
+
+  // ── ENTITIES ────────────────────────────────────────────────────
+  ent(0,'SECTION'); ent(2,'ENTITIES');
+
+  // Poligonlar: POLYLINE + VERTEXler + SEQEND (R12 uyumlu)
+  _kmlPolys.forEach(function(poly){
+    var coords=poly.coords;
+    var n=coords.length;
+    var closedup=(n>1 && coords[0][0]===coords[n-1][0] && coords[0][1]===coords[n-1][1]);
+    var end=closedup?n-1:n;
+    if(end<2) return;
+
+    ent(0,'POLYLINE');
+    ent(8,'PARSEL');
+    ent(5,H());
+    ent(66,1);   // vertices follow
+    ent(70,1);   // closed
+
+    for(var i=0;i<end;i++){
+      var u=getUTM(coords[i][0],coords[i][1]);
+      if(!u||isNaN(u.easting)) continue;
+      ent(0,'VERTEX');
+      ent(8,'PARSEL');
+      ent(10,u.easting.toFixed(3));
+      ent(20,u.northing.toFixed(3));
+      ent(30,'0.000');
+    }
+    ent(0,'SEQEND');
+    ent(8,'PARSEL');
+  });
+
+  // Çizgiler
+  _kmlLines.forEach(function(line){
+    if(line.coords.length<2) return;
+    ent(0,'POLYLINE');
+    ent(8,'CIZGI');
+    ent(5,H());
+    ent(66,1);
+    ent(70,0);  // open
+
+    line.coords.forEach(function(c){
+      var u=getUTM(c[0],c[1]);
+      if(!u||isNaN(u.easting)) return;
+      ent(0,'VERTEX');
+      ent(8,'CIZGI');
+      ent(10,u.easting.toFixed(3));
+      ent(20,u.northing.toFixed(3));
+      ent(30,'0.000');
+    });
+    ent(0,'SEQEND');
+    ent(8,'CIZGI');
+  });
+
+  // Noktalar
+  _kmlPoints.forEach(function(p){
+    var u=getUTM(p.lat,p.lon);
+    if(!u||isNaN(u.easting)) return;
+    ent(0,'POINT');
+    ent(8,'NOKTA');
+    ent(5,H());
+    ent(10,u.easting.toFixed(3));
+    ent(20,u.northing.toFixed(3));
+    ent(30,'0.000');
+  });
+
+  ent(0,'ENDSEC');
+  ent(0,'EOF');
+
+  document.getElementById('ncz_info').style.color='var(--accent2)';
+  document.getElementById('ncz_info').textContent=
+    '✓ DXF: '+_kmlPolys.length+' parsel, '+_kmlLines.length+' çizgi, '+_kmlPoints.length+' nokta';
+
+  var content=L.join('\n')+'\n';
+  var blob=new Blob([content],{type:'text/plain;charset=utf-8'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='koordinatlar.dxf';
+  a.click();
+}
+
+// llToUTM — sabit CM ile
+function llToUTMwithCM(lat,lon,cm){
+  var a=6378137,f=1/298.257223563,b=a*(1-f);
+  var e2=1-(b*b)/(a*a),ep2=e2/(1-e2),k0=1.0;
+  var phi=lat*Math.PI/180,lam=lon*Math.PI/180,lam0=cm*Math.PI/180;
+  var N=a/Math.sqrt(1-e2*Math.sin(phi)*Math.sin(phi));
+  var T=Math.tan(phi)*Math.tan(phi);
+  var C=ep2*Math.cos(phi)*Math.cos(phi);
+  var A=Math.cos(phi)*(lam-lam0);
+  var M=a*((1-e2/4-3*e2*e2/64-5*e2*e2*e2/256)*phi-(3*e2/8+3*e2*e2/32+45*e2*e2*e2/1024)*Math.sin(2*phi)+(15*e2*e2/256+45*e2*e2*e2/1024)*Math.sin(4*phi)-(35*e2*e2*e2/3072)*Math.sin(6*phi));
+  var x=k0*N*(A+(1-T+C)*A*A*A/6+(5-18*T+T*T+72*C-58*ep2)*A*A*A*A*A/120)+500000;
+  var y=k0*(M+N*Math.tan(phi)*(A*A/2+(5-T+9*C+4*C*C)*A*A*A*A/24+(61-58*T+T*T+600*C-330*ep2)*A*A*A*A*A*A/720));
+  var omToZone={27:35,30:35,33:36,36:37,39:37,42:38,45:38};
+  return{easting:x,northing:y,zone:omToZone[cm]||Math.floor((cm+183)/6)+1,cm:cm};
 }
 
 function exportCSV(){
